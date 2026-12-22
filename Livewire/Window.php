@@ -62,7 +62,7 @@ class Window extends Component
     {
         $ticket = $this->ticket();
         $this->validate(['message' => 'required|string|max:16000']);
-        if (!$this->allow("ticket-message:{$ticket->id}:{$ticket->user_id}", 3, 10)) {
+        if (!$this->allow("ticket-message:{$ticket->id}:{$ticket->user_id}", 5, 10)) {
             return;
         }
 
