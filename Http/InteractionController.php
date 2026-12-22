@@ -23,7 +23,11 @@ class InteractionController
     public function __invoke(Request $request): JsonResponse
     {
         $desk = new SupportDesk;
-        abort_unless($this->isFromDiscord($request, (string) $desk->config('public_key')), 401);
+        abort_unless(
+            $this->isFromDiscord($request, (string) $desk->config('public_key'))
+                || $this->isFromBot($request, trim((string) $desk->config('bot_token'))),
+            401,
+        );
 
         $type = $request->integer('type');
         if ($type === self::PING) {
@@ -69,6 +73,21 @@ class InteractionController
             $timestamp . $request->getContent(),
             hex2bin($publicKey),
         );
+    }
+
+    private function isFromBot(Request $request, string $botToken): bool
+    {
+        $signature = (string) $request->header('X-Bot-Signature');
+        $timestamp = (string) $request->header('X-Bot-Timestamp');
+
+        if ($botToken === ''
+            || !preg_match('/^[0-9a-f]{64}$/', $signature)
+            || !ctype_digit($timestamp)
+            || abs(time() - (int) $timestamp) > self::MAX_AGE_SECONDS) {
+            return false;
+        }
+
+        return hash_equals(hash_hmac('sha256', $timestamp . $request->getContent(), $botToken), $signature);
     }
 
     private function replyForm(Ticket $ticket): JsonResponse

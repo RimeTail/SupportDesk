@@ -32,6 +32,7 @@ Then open Admin > Extensions > Available Extensions > Ready to Install, install 
 2. Make a private staff channel. The bot needs View Channel, Send Messages, Embed Links, Create Public Threads, Send Messages in Threads and Manage Threads there. It also needs permission to mention the role, if you set one.
 3. Fill in the bot token, public key, channel ID and staff list in the extension settings, then save.
 4. In the developer portal, set Interactions Endpoint URL to `https://<your billing site>/discord/interactions`. Discord checks the address when you save, so do step 3 first.
+   If the same bot also has slash commands of its own, leave that field empty. Discord then sends everything to the bot, and the bot forwards interactions whose `custom_id` starts with `ticket:` to this address as JSON and returns the answer to Discord. Sign each request with `X-Bot-Timestamp` (Unix seconds) and `X-Bot-Signature` (hex HMAC-SHA256 of timestamp plus body, keyed with the bot token).
 
 The staff list has one person per line:
 
