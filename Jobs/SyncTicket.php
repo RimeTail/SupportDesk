@@ -25,6 +25,8 @@ class SyncTicket implements ShouldQueue
 
     private const THREAD_ALREADY_EXISTS = 160004;
 
+    private const MAX_TRANSCRIPT_BYTES = 8_000_000;
+
     public int $tries = 12;
 
     public int $timeout = 50;
@@ -77,15 +79,15 @@ class SyncTicket implements ShouldQueue
 
         $closed = $ticket->status === 'closed';
         if ($closed !== (bool) $thread->closed) {
+            if ($closed) {
+                $this->sendTranscript($discord, $desk, $ticket);
+            }
             $this->post(
                 $discord,
                 $thread->thread_id,
                 ['description' => $closed ? 'Ticket closed.' : 'Ticket reopened.', 'color' => 0x8EA2B9],
                 $this->buttons($ticket),
             );
-            if ($closed) {
-                $this->sendTranscript($discord, $desk, $ticket);
-            }
             $this->row()->update(['closed' => $closed]);
         }
         if ($closed) {
@@ -160,7 +162,7 @@ class SyncTicket implements ShouldQueue
         $header = "Ticket #{$ticket->id}: {$ticket->subject}\nCustomer: {$ticket->user->name}\nMessages: {$messages->count()}";
 
         (clone $discord)
-            ->attach('files[0]', $header . "\n\n" . $entries->implode("\n\n") . "\n", "ticket-{$ticket->id}.txt")
+            ->attach('files[0]', mb_strcut($header . "\n\n" . $entries->implode("\n\n") . "\n", 0, self::MAX_TRANSCRIPT_BYTES), "ticket-{$ticket->id}.txt")
             ->post("/channels/{$channel}/messages", ['payload_json' => json_encode([
                 'allowed_mentions' => ['parse' => []],
                 'embeds' => [[
