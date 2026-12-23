@@ -50,6 +50,13 @@ class SupportDesk extends Extension
                 'required' => false,
             ],
             [
+                'name' => 'transcript_channel_id',
+                'label' => 'Transcript channel ID',
+                'type' => 'text',
+                'description' => 'A text file with the whole conversation is posted here when a ticket closes. Leave empty to skip it.',
+                'required' => false,
+            ],
+            [
                 'name' => 'role_id',
                 'label' => 'Role ID to mention for new tickets',
                 'type' => 'text',

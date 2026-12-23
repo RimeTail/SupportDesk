@@ -70,6 +70,11 @@ class SyncTicket implements ShouldQueue
             $this->row()->update(['last_message_id' => $message->id]);
         }
 
+        $discord->patch("/channels/{$desk->config('channel_id')}/messages/{$thread->thread_id}", [
+            'embeds' => [$this->card($ticket)],
+            'components' => $this->buttons($ticket),
+        ]);
+
         $closed = $ticket->status === 'closed';
         if ($closed !== (bool) $thread->closed) {
             $this->post(
@@ -78,9 +83,9 @@ class SyncTicket implements ShouldQueue
                 ['description' => $closed ? 'Ticket closed.' : 'Ticket reopened.', 'color' => 0x8EA2B9],
                 $this->buttons($ticket),
             );
-            $discord->patch("/channels/{$desk->config('channel_id')}/messages/{$thread->thread_id}", [
-                'components' => $this->buttons($ticket),
-            ]);
+            if ($closed) {
+                $this->sendTranscript($discord, $desk, $ticket);
+            }
             $this->row()->update(['closed' => $closed]);
         }
         if ($closed) {
@@ -96,32 +101,78 @@ class SyncTicket implements ShouldQueue
     private function announce(PendingRequest $discord, SupportDesk $desk, Ticket $ticket): object
     {
         $role = $desk->config('role_id');
-        $fields = [
-            'Customer' => $ticket->user->name,
-            'Priority' => ucfirst($ticket->priority),
-            'Department' => $ticket->department,
-            'Service' => $ticket->service?->product?->name,
-        ];
 
         $message = $discord->post("/channels/{$desk->config('channel_id')}/messages", [
             'content' => $role ? "<@&{$role}>" : '',
             'allowed_mentions' => ['parse' => [], 'roles' => $role ? [$role] : []],
-            'embeds' => [[
-                'title' => Str::limit("#{$ticket->id} {$ticket->subject}", 250),
-                'url' => $this->adminUrl($ticket),
-                'color' => 0x4497E9,
-                'fields' => collect($fields)
-                    ->filter()
-                    ->map(fn (string $value, string $name) => ['name' => $name, 'value' => Str::limit($value, 1000), 'inline' => true])
-                    ->values()
-                    ->all(),
-            ]],
+            'embeds' => [$this->card($ticket)],
             'components' => $this->buttons($ticket),
         ])->json();
 
         $this->row()->insert(['ticket_id' => $ticket->id, 'thread_id' => $message['id']]);
 
         return $this->row()->first();
+    }
+
+    private function card(Ticket $ticket): array
+    {
+        $latest = $ticket->messages()->latest('id')->first();
+        [$status, $color] = match (true) {
+            $ticket->status === 'closed' => ['Closed', 0x8EA2B9],
+            $latest && $latest->user_id !== $ticket->user_id => ['Answered, waiting for the customer', 0x5CC79A],
+            default => ['Needs a reply', 0xF0B232],
+        };
+        $fields = [
+            'Status' => $status,
+            'Customer' => $ticket->user->name,
+            'Priority' => ucfirst($ticket->priority),
+            'Department' => $ticket->department,
+            'Service' => $ticket->service?->product?->name,
+        ];
+
+        return [
+            'title' => Str::limit("#{$ticket->id} {$ticket->subject}", 250),
+            'url' => $this->adminUrl($ticket),
+            'description' => Str::limit($latest?->message ?? '', 300),
+            'color' => $color,
+            'fields' => collect($fields)
+                ->filter()
+                ->map(fn (string $value, string $name) => ['name' => $name, 'value' => Str::limit($value, 1000), 'inline' => $name !== 'Status'])
+                ->values()
+                ->all(),
+        ];
+    }
+
+    private function sendTranscript(PendingRequest $discord, SupportDesk $desk, Ticket $ticket): void
+    {
+        $channel = trim((string) $desk->config('transcript_channel_id'));
+        if ($channel === '') {
+            return;
+        }
+
+        $messages = $ticket->messages()->with(['user', 'attachments'])->orderBy('id')->get();
+        $entries = $messages->map(function (TicketMessage $message) use ($ticket): string {
+            $role = $message->user_id === $ticket->user_id ? 'customer' : 'staff';
+            $files = $message->attachments->pluck('filename')->map(fn (string $name) => "\n[Attachment: {$name}]")->implode('');
+
+            return "[{$message->created_at->utc()->format('Y-m-d H:i')} UTC] {$message->user->name} ({$role})\n{$message->message}{$files}";
+        });
+        $header = "Ticket #{$ticket->id}: {$ticket->subject}\nCustomer: {$ticket->user->name}\nMessages: {$messages->count()}";
+
+        (clone $discord)
+            ->attach('files[0]', $header . "\n\n" . $entries->implode("\n\n") . "\n", "ticket-{$ticket->id}.txt")
+            ->post("/channels/{$channel}/messages", ['payload_json' => json_encode([
+                'allowed_mentions' => ['parse' => []],
+                'embeds' => [[
+                    'title' => Str::limit("#{$ticket->id} {$ticket->subject}", 250),
+                    'url' => $this->adminUrl($ticket),
+                    'color' => 0x8EA2B9,
+                    'fields' => [
+                        ['name' => 'Customer', 'value' => Str::limit($ticket->user->name, 1000), 'inline' => true],
+                        ['name' => 'Messages', 'value' => (string) $messages->count(), 'inline' => true],
+                    ],
+                ]],
+            ], JSON_THROW_ON_ERROR)]);
     }
 
     private function openThread(PendingRequest $discord, SupportDesk $desk, Ticket $ticket, string $messageId): void
@@ -168,13 +219,16 @@ class SyncTicket implements ShouldQueue
 
     private function buttons(Ticket $ticket): array
     {
-        $state = $ticket->status === 'closed'
-            ? ['type' => 2, 'style' => 2, 'label' => 'Reopen', 'custom_id' => "ticket:reopen:{$ticket->id}"]
-            : ['type' => 2, 'style' => 4, 'label' => 'Close', 'custom_id' => "ticket:close:{$ticket->id}"];
+        $button = fn (int $style, string $label, string $action) => [
+            'type' => 2, 'style' => $style, 'label' => $label, 'custom_id' => "ticket:{$action}:{$ticket->id}",
+        ];
+        $actions = $ticket->status === 'closed'
+            ? [$button(2, 'Reopen', 'reopen')]
+            : [$button(2, 'Reply and close', 'replyclose'), $button(4, 'Close', 'close')];
 
         return [['type' => 1, 'components' => [
-            ['type' => 2, 'style' => 1, 'label' => 'Reply', 'custom_id' => "ticket:reply:{$ticket->id}"],
-            $state,
+            $button(1, 'Reply', 'reply'),
+            ...$actions,
             ['type' => 2, 'style' => 5, 'label' => 'Open in admin', 'url' => $this->adminUrl($ticket)],
         ]]];
     }

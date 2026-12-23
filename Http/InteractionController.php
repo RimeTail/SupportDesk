@@ -34,7 +34,7 @@ class InteractionController
             return response()->json(['type' => 1]);
         }
 
-        if (!preg_match('/^ticket:(reply|close|reopen):(\d+)$/', (string) $request->input('data.custom_id'), $match)) {
+        if (!preg_match('/^ticket:(reply|replyclose|close|reopen):(\d+)$/', (string) $request->input('data.custom_id'), $match)) {
             return $this->notice('This action is not supported.');
         }
 
@@ -49,9 +49,9 @@ class InteractionController
         }
 
         return match (true) {
-            $type === self::COMPONENT && $match[1] === 'reply' => $this->replyForm($ticket),
+            $type === self::COMPONENT && in_array($match[1], ['reply', 'replyclose'], true) => $this->replyForm($ticket, $match[1]),
             $type === self::COMPONENT => $this->setStatus($ticket, $staff, $match[1] === 'close' ? 'closed' : 'open'),
-            $type === self::MODAL_SUBMIT && $match[1] === 'reply' => $this->reply($request, $ticket, $staff),
+            $type === self::MODAL_SUBMIT && in_array($match[1], ['reply', 'replyclose'], true) => $this->reply($request, $ticket, $staff, $match[1] === 'replyclose'),
             default => $this->notice('This action is not supported.'),
         };
     }
@@ -90,11 +90,11 @@ class InteractionController
         return hash_equals(hash_hmac('sha256', $timestamp . $request->getContent(), $botToken), $signature);
     }
 
-    private function replyForm(Ticket $ticket): JsonResponse
+    private function replyForm(Ticket $ticket, string $action): JsonResponse
     {
         return response()->json(['type' => 9, 'data' => [
-            'custom_id' => "ticket:reply:{$ticket->id}",
-            'title' => "Reply to ticket #{$ticket->id}",
+            'custom_id' => "ticket:{$action}:{$ticket->id}",
+            'title' => $action === 'replyclose' ? "Reply and close ticket #{$ticket->id}" : "Reply to ticket #{$ticket->id}",
             'components' => [[
                 'type' => 18,
                 'label' => 'Message to the customer',
@@ -110,7 +110,7 @@ class InteractionController
         ]]);
     }
 
-    private function reply(Request $request, Ticket $ticket, User $staff): JsonResponse
+    private function reply(Request $request, Ticket $ticket, User $staff, bool $close): JsonResponse
     {
         $message = trim((string) $request->input('data.components.0.component.value'));
         if ($message === '') {
@@ -120,9 +120,12 @@ class InteractionController
         if (Cache::add('supportdesk:interaction:' . $request->input('id'), true, self::MAX_AGE_SECONDS * 2)) {
             Auth::setUser($staff);
             $ticket->messages()->create(['user_id' => $staff->id, 'message' => $message]);
+            if ($close) {
+                $ticket->refresh()->update(['status' => 'closed']);
+            }
         }
 
-        return $this->notice('Reply sent to the customer.');
+        return $this->notice($close ? 'Reply sent and ticket closed.' : 'Reply sent to the customer.');
     }
 
     private function setStatus(Ticket $ticket, User $staff, string $status): JsonResponse
